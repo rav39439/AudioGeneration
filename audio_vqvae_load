@@ -1,0 +1,103 @@
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+class DecoderOnlyTransformer(nn.Module):
+    def __init__(
+        self,
+        num_layers=14,
+        d_model=256,
+        num_heads=8,
+        dff=1024,
+        vocab_size=1024,
+        maximum_position_encoding=512,
+        rate=0.1
+    ):
+        super().__init__()
+
+        self.vocab_size = vocab_size
+        self.maximum_position_encoding = maximum_position_encoding
+
+        # Token embeddings
+        self.embedding = nn.Embedding(
+            vocab_size,
+            d_model
+        )
+
+        # Learnable positional embeddings
+        self.pos_encoding = nn.Embedding(
+            maximum_position_encoding,
+            d_model
+        )
+
+        self.dropout = nn.Dropout(rate)
+
+        # Decoder-only causal Transformer blocks
+        decoder_layer = nn.TransformerEncoderLayer(
+            d_model=d_model,
+            nhead=num_heads,
+            dim_feedforward=dff,
+            dropout=rate,
+            activation="gelu",
+            batch_first=True,
+            norm_first=True
+        )
+
+        self.dec_layers = nn.TransformerEncoder(
+            decoder_layer,
+            num_layers=num_layers,
+            enable_nested_tensor=False
+        )
+
+        self.final_norm = nn.LayerNorm(d_model)
+
+        # Predict next codebook token
+        self.final_layer = nn.Linear(
+            d_model,
+            vocab_size
+        )
+
+    def forward(self, input_ids):
+
+        batch_size, seq_len = input_ids.shape
+
+        if seq_len > self.maximum_position_encoding:
+            raise ValueError(
+                f"Input length {seq_len} exceeds "
+                f"maximum length {self.maximum_position_encoding}"
+            )
+
+        positions = torch.arange(
+            seq_len,
+            device=input_ids.device
+        ).unsqueeze(0)
+
+        # Token + positional embeddings
+        x = self.embedding(input_ids)
+
+        x = x + self.pos_encoding(positions)
+
+        x = self.dropout(x)
+
+        # Causal mask: True means attention is blocked
+        causal_mask = torch.triu(
+            torch.ones(
+                seq_len,
+                seq_len,
+                device=input_ids.device,
+                dtype=torch.bool
+            ),
+            diagonal=1
+        )
+
+        x = self.dec_layers(
+            x,
+            mask=causal_mask
+        )
+
+        x = self.final_norm(x)
+
+        logits = self.final_layer(x)
+
+        return logits
