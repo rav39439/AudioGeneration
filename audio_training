@@ -1,0 +1,156 @@
+
+
+from tqdm.auto import tqdm
+import time
+
+# =========================================================
+# TRANSFORMER CONFIGURATION
+# =========================================================
+
+VOCAB_SIZE = NUM_EMBEDDINGS
+
+NUM_LAYERS = 14
+D_MODEL = 256
+NUM_HEADS = 8
+DFF = 1024
+DROPOUT = 0.1
+LEARNING_RATE = 1e-4
+EPOCHS = 1
+
+
+# =========================================================
+# CREATE MODEL
+# =========================================================
+
+transformer = DecoderOnlyTransformer(
+    num_layers=NUM_LAYERS,
+    d_model=D_MODEL,
+    num_heads=NUM_HEADS,
+    dff=DFF,
+    vocab_size=VOCAB_SIZE,
+    maximum_position_encoding=SEQ_LEN,
+    rate=DROPOUT
+).to(DEVICE)
+
+optimizer = torch.optim.AdamW(
+    transformer.parameters(),
+    lr=LEARNING_RATE,
+    weight_decay=0.01
+)
+
+criterion = nn.CrossEntropyLoss()
+
+
+# =========================================================
+# TRAINING
+# =========================================================
+TRANSFORMER_CHECKPOINT = (
+    "/kaggle/working/audio_transformer.pth"
+)
+
+total_epochs_start = time.time()
+
+total_batches = len(train_loader)
+
+print("Starting Transformer training...", flush=True)
+print("Total epochs:", EPOCHS, flush=True)
+print("Total batches per epoch:", total_batches, flush=True)
+print("Device:", DEVICE, flush=True)
+
+
+for epoch in range(EPOCHS):
+
+    epoch_start = time.time()
+
+    transformer.train()
+
+    total_loss = 0.0
+
+    progress_bar = tqdm(
+        train_loader,
+        total=total_batches,
+        desc=f"Epoch [{epoch + 1}/{EPOCHS}]",
+        leave=True
+    )
+
+    for batch_idx, (input_tokens, target_tokens) in enumerate(progress_bar):
+
+        input_tokens = input_tokens.to(
+            DEVICE,
+            non_blocking=True
+        )
+
+        target_tokens = target_tokens.to(
+            DEVICE,
+            non_blocking=True
+        )
+
+        optimizer.zero_grad(set_to_none=True)
+
+        # Forward pass
+        logits = transformer(input_tokens)
+
+        loss = criterion(
+            logits.reshape(-1, VOCAB_SIZE),
+            target_tokens.reshape(-1)
+        )
+
+        # Backpropagation
+        loss.backward()
+
+        torch.nn.utils.clip_grad_norm_(
+            transformer.parameters(),
+            max_norm=1.0
+        )
+
+        optimizer.step()
+
+        total_loss += loss.item()
+
+        average_loss = total_loss / (batch_idx + 1)
+
+        progress_bar.set_postfix(
+            loss=f"{loss.item():.6f}",
+            avg_loss=f"{average_loss:.6f}"
+        )
+
+    epoch_time = time.time() - epoch_start
+
+    average_loss = total_loss / max(total_batches, 1)
+
+    print(
+        f"\nEpoch [{epoch + 1}/{EPOCHS}] COMPLETED | "
+        f"Loss: {average_loss:.6f} | "
+        f"Time: {epoch_time / 60:.2f} minutes",
+        flush=True
+    )
+
+    # Save model and optimizer state
+    torch.save(
+        {
+            "epoch": epoch + 1,
+            "model_state_dict": transformer.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "vocab_size": VOCAB_SIZE,
+            "seq_len": SEQ_LEN,
+            "num_layers": NUM_LAYERS,
+            "d_model": D_MODEL,
+            "num_heads": NUM_HEADS,
+            "dff": DFF
+        },
+        TRANSFORMER_CHECKPOINT
+    )
+
+    print(
+        f"Checkpoint saved: {TRANSFORMER_CHECKPOINT}",
+        flush=True
+    )
+
+
+total_training_time = time.time() - total_epochs_start
+
+print("\nTransformer training completed!", flush=True)
+print(
+    f"Total training time: {total_training_time / 3600:.2f} hours",
+    flush=True
+)
