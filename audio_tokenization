@@ -1,0 +1,1372 @@
+# # =========================================================
+# # IMPORTS
+# # =========================================================
+
+# import os
+# import hashlib
+# from pathlib import Path
+
+# import numpy as np
+# import torch
+# import torchaudio
+# import torch.nn.functional as F
+
+# from tqdm.auto import tqdm
+
+
+# # =========================================================
+# # CONFIGURATION
+# # =========================================================
+
+# AUDIO_DIR = (
+#     "/kaggle/input/datasets/imsparsh/"
+#     "fma-free-music-archive-small-medium/fma_medium"
+# )
+
+# TOKEN_DIR = "/kaggle/working/audio_tokens"
+
+# SAMPLE_RATE = 16000
+# CHUNK_DURATION = 10
+
+# MAX_FILES = 10000  # None means process all audio files
+
+# MIN_AUDIO_DURATION = 0.1
+# SILENCE_THRESHOLD = 1e-8
+
+# PAD_MULTIPLE = 16
+
+# NUM_EMBEDDINGS = 1024
+# Z_DIM = 512
+
+# VALID_EXTENSIONS = (
+#     ".wav",
+#     ".mp3",
+#     ".flac",
+#     ".ogg",
+#     ".m4a",
+#     ".aac"
+# )
+
+# DEVICE = torch.device(
+#     "cuda" if torch.cuda.is_available() else "cpu"
+# )
+
+# print("Using device:", DEVICE)
+
+
+# # =========================================================
+# # CHECK DIRECTORIES AND MODEL
+# # =========================================================
+
+# if not os.path.isdir(AUDIO_DIR):
+#     raise FileNotFoundError(
+#         f"Audio directory does not exist: {AUDIO_DIR}"
+#     )
+
+# os.makedirs(TOKEN_DIR, exist_ok=True)
+
+# # The VQ-VAE must already be created and loaded.
+# if "vqvae" not in globals():
+#     raise NameError(
+#         "vqvae is not defined. Create and load your trained "
+#         "VQ-VAE model before running this code."
+#     )
+
+# vqvae = vqvae.to(DEVICE)
+# vqvae.eval()
+
+# print("VQ-VAE loaded successfully.")
+# print("Token output directory:", TOKEN_DIR)
+
+
+# # =========================================================
+# # AUDIO LOADING AND VALIDATION
+# # =========================================================
+
+# def load_valid_audio(audio_path):
+
+#     if not os.path.isfile(audio_path):
+#         return None, "File does not exist"
+
+#     if not audio_path.lower().endswith(VALID_EXTENSIONS):
+#         return None, "Unsupported extension"
+
+#     if os.path.getsize(audio_path) == 0:
+#         return None, "Empty file"
+
+#     try:
+#         waveform, sample_rate = torchaudio.load(audio_path)
+
+#     except Exception as e:
+#         return None, f"Audio decoding failed: {str(e)}"
+
+#     if waveform is None:
+#         return None, "Undefined waveform"
+
+#     if not isinstance(waveform, torch.Tensor):
+#         return None, "Invalid waveform type"
+
+#     if waveform.numel() == 0:
+#         return None, "Empty waveform"
+
+#     if waveform.ndim != 2:
+#         return None, "Invalid waveform dimensions"
+
+#     if sample_rate is None or sample_rate <= 0:
+#         return None, "Invalid sample rate"
+
+#     waveform = waveform.float()
+
+#     if not torch.isfinite(waveform).all():
+#         return None, "NaN or Inf detected"
+
+#     duration = waveform.shape[-1] / sample_rate
+
+#     if duration < MIN_AUDIO_DURATION:
+#         return None, "Audio duration too short"
+
+#     # Convert stereo or multichannel audio to mono.
+#     waveform = waveform.mean(dim=0)
+
+#     if waveform.numel() == 0:
+#         return None, "Empty mono waveform"
+
+#     # Resample to the target sample rate.
+#     if sample_rate != SAMPLE_RATE:
+
+#         try:
+#             waveform = torchaudio.functional.resample(
+#                 waveform,
+#                 orig_freq=sample_rate,
+#                 new_freq=SAMPLE_RATE
+#             )
+
+#         except Exception as e:
+#             return None, f"Resampling failed: {str(e)}"
+
+#     if waveform.numel() == 0:
+#         return None, "Empty waveform after resampling"
+
+#     if not torch.isfinite(waveform).all():
+#         return None, "Invalid values after resampling"
+
+#     # Reject silent audio.
+#     max_amplitude = waveform.abs().max().item()
+
+#     if max_amplitude < SILENCE_THRESHOLD:
+#         return None, "Silent audio"
+
+#     # Normalize waveform.
+#     waveform = waveform / max_amplitude
+
+#     return waveform, None
+
+
+# # =========================================================
+# # AUDIO -> VQ TOKEN CONVERSION
+# # =========================================================
+
+# @torch.no_grad()
+# def encode_audio_file(waveform):
+
+#     chunk_size = SAMPLE_RATE * CHUNK_DURATION
+
+#     all_tokens = []
+
+#     for start in range(0, waveform.shape[0], chunk_size):
+
+#         chunk = waveform[start:start + chunk_size]
+
+#         if chunk.numel() == 0:
+#             continue
+
+#         # Pad waveform to a multiple of the encoder stride.
+#         remainder = chunk.shape[0] % PAD_MULTIPLE
+
+#         if remainder != 0:
+
+#             padding = PAD_MULTIPLE - remainder
+
+#             chunk = F.pad(
+#                 chunk,
+#                 (0, padding)
+#             )
+
+#         # Shape: [batch, channel, samples]
+#         chunk = chunk.unsqueeze(0).unsqueeze(0)
+
+#         chunk = chunk.to(
+#             device=DEVICE,
+#             dtype=torch.float32
+#         )
+
+#         # Encoder.
+#         z = vqvae.encoder(chunk)
+
+#         # Quantizer.
+#         quantizer_output = vqvae.quantizer(z)
+
+#         if not isinstance(quantizer_output, (tuple, list)):
+#             raise ValueError(
+#                 "Expected quantizer to return a tuple/list "
+#                 "containing quantized output and token indices."
+#             )
+
+#         if len(quantizer_output) < 3:
+#             raise ValueError(
+#                 "Expected quantizer output: "
+#                 "(quantized, loss, indices)."
+#             )
+
+#         indices = quantizer_output[2]
+
+#         if indices is None:
+#             continue
+
+#         # Remove batch dimension and flatten token dimensions.
+#         tokens = indices.detach().reshape(-1)
+
+#         if tokens.numel() == 0:
+#             continue
+
+#         tokens = tokens.cpu().numpy().astype(np.int32)
+
+#         # Validate codebook indices.
+#         if np.any(tokens < 0) or np.any(tokens >= NUM_EMBEDDINGS):
+#             raise ValueError(
+#                 "Quantizer produced token IDs outside "
+#                 f"the range 0 to {NUM_EMBEDDINGS - 1}."
+#             )
+
+#         all_tokens.append(tokens)
+
+#     if len(all_tokens) == 0:
+#         return None
+
+#     result = np.concatenate(all_tokens, axis=0)
+
+#     if result.size == 0:
+#         return None
+
+#     return result
+
+
+# # =========================================================
+# # FIND AUDIO FILES
+# # =========================================================
+
+# audio_files = []
+
+# for root, dirs, files in os.walk(AUDIO_DIR):
+
+#     # Sort directories and filenames for deterministic ordering.
+#     dirs.sort()
+
+#     for file in sorted(files):
+
+#         if file.lower().endswith(VALID_EXTENSIONS):
+
+#             audio_files.append(
+#                 os.path.join(root, file)
+#             )
+
+# audio_files.sort()
+
+# # Select the requested number of source audio files.
+# if MAX_FILES is not None:
+#     audio_files = audio_files[:MAX_FILES]
+
+# print("\nTotal audio files selected:", len(audio_files))
+
+
+# # =========================================================
+# # GENERATE STABLE TOKEN FILENAMES
+# # =========================================================
+
+# def get_token_path(audio_path):
+
+#     # Relative path uniquely identifies the source within AUDIO_DIR.
+#     relative_path = os.path.relpath(
+#         audio_path,
+#         AUDIO_DIR
+#     )
+
+#     # Hash prevents collisions between files with identical names.
+#     file_hash = hashlib.md5(
+#         relative_path.encode("utf-8")
+#     ).hexdigest()[:12]
+
+#     filename = Path(audio_path).stem
+
+#     token_filename = f"{filename}_{file_hash}.npy"
+
+#     return os.path.join(
+#         TOKEN_DIR,
+#         token_filename
+#     )
+
+
+# # =========================================================
+# # TOKENIZATION STATISTICS
+# # =========================================================
+
+# newly_tokenized_files = 0
+# already_existing_files = 0
+# skipped_files = 0
+# failed_files = 0
+
+# total_new_tokens = 0
+
+# skip_reasons = {}
+
+
+# # =========================================================
+# # TOKENIZE AUDIO FILES
+# # =========================================================
+
+# for audio_path in tqdm(
+#     audio_files,
+#     desc="Extracting VQ tokens"
+# ):
+
+#     token_path = get_token_path(audio_path)
+
+#     # -----------------------------------------------------
+#     # CHECK EXISTING TOKEN FILE
+#     # -----------------------------------------------------
+
+#     if os.path.isfile(token_path):
+
+#         try:
+#             existing_tokens = np.load(
+#                 token_path,
+#                 allow_pickle=False
+#             )
+
+#             if (
+#                 existing_tokens.size > 0
+#                 and np.issubdtype(existing_tokens.dtype, np.integer)
+#                 and np.all(existing_tokens >= 0)
+#                 and np.all(existing_tokens < NUM_EMBEDDINGS)
+#             ):
+
+#                 already_existing_files += 1
+#                 continue
+
+#             else:
+#                 print(
+#                     f"\nInvalid existing token file. "
+#                     f"Regenerating: {token_path}"
+#                 )
+
+#         except Exception as e:
+
+#             print(
+#                 f"\nCannot read existing token file. "
+#                 f"Regenerating: {token_path}. Error: {e}"
+#             )
+
+#     # -----------------------------------------------------
+#     # LOAD AND VALIDATE AUDIO
+#     # -----------------------------------------------------
+
+#     try:
+
+#         waveform, reason = load_valid_audio(audio_path)
+
+#         if waveform is None:
+
+#             skipped_files += 1
+
+#             skip_reasons[reason] = (
+#                 skip_reasons.get(reason, 0) + 1
+#             )
+
+#             continue
+
+#         # -------------------------------------------------
+#         # ENCODE AUDIO
+#         # -------------------------------------------------
+
+#         tokens = encode_audio_file(waveform)
+
+#         if tokens is None or len(tokens) == 0:
+
+#             skipped_files += 1
+
+#             reason = "Empty VQ tokens"
+
+#             skip_reasons[reason] = (
+#                 skip_reasons.get(reason, 0) + 1
+#             )
+
+#             continue
+
+#         # -------------------------------------------------
+#         # SAVE TOKENS
+#         # -------------------------------------------------
+
+#         np.save(
+#             token_path,
+#             tokens,
+#             allow_pickle=False
+#         )
+
+#         newly_tokenized_files += 1
+#         total_new_tokens += len(tokens)
+
+#     except Exception as e:
+
+#         failed_files += 1
+
+#         print(
+#             f"\nError processing:\n{audio_path}\n"
+#             f"Reason: {str(e)}"
+#         )
+
+
+# # =========================================================
+# # FINAL STATISTICS
+# # =========================================================
+
+# print("\n" + "=" * 55)
+# print("             TOKENIZATION SUMMARY")
+# print("=" * 55)
+
+# print("Source files selected:       ", len(audio_files))
+# print("Newly tokenized files:       ", newly_tokenized_files)
+# print("Already existing files:     ", already_existing_files)
+# print("Skipped files:               ", skipped_files)
+# print("Failed files:                ", failed_files)
+# print("New tokens generated:        ", total_new_tokens)
+
+# print("-" * 55)
+
+# print("Total token files in output directory:",
+#       len(list(Path(TOKEN_DIR).glob("*.npy"))))
+
+# print("-" * 55)
+
+# if skip_reasons:
+
+#     print("Skip reasons:")
+
+#     for reason, count in skip_reasons.items():
+#         print(f"  {reason}: {count}")
+
+# else:
+#     print("No files skipped due to validation.")
+
+# print("=" * 55)
+
+
+# =========================================================
+# CUDA-OPTIMIZED VQ-VAE AUDIO TOKENIZATION
+# MULTI-GPU: KAGGLE GPU 0 + GPU 1
+# =========================================================
+
+import os
+import hashlib
+from pathlib import Path
+from collections import defaultdict
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torchaudio
+import torch.nn.functional as F
+
+from tqdm.auto import tqdm
+
+
+# =========================================================
+# 1. CONFIGURATION
+# =========================================================
+
+AUDIO_DIR = (
+    "/kaggle/input/datasets/imsparsh/"
+    "fma-free-music-archive-small-medium/fma_medium"
+)
+
+TOKEN_DIR = "/kaggle/working/audio_tokens"
+
+SAMPLE_RATE = 16000
+CHUNK_DURATION = 10
+
+MAX_FILES = 10000
+
+MIN_AUDIO_DURATION = 0.1
+SILENCE_THRESHOLD = 1e-8
+
+PAD_MULTIPLE = 16
+
+NUM_EMBEDDINGS = 1024
+Z_DIM = 512
+
+# Number of audio chunks processed per batch.
+# DataParallel distributes this batch across both GPUs.
+ENCODE_BATCH_SIZE = 4
+
+VALID_EXTENSIONS = (
+    ".wav",
+    ".mp3",
+    ".flac",
+    ".ogg",
+    ".m4a",
+    ".aac"
+)
+
+
+# =========================================================
+# 2. CUDA CONFIGURATION
+# =========================================================
+
+if torch.cuda.is_available():
+
+    NUM_GPUS = torch.cuda.device_count()
+
+    DEVICE = torch.device("cuda:0")
+
+    GPU_IDS = list(range(min(NUM_GPUS, 2)))
+
+    torch.cuda.set_device(0)
+
+else:
+
+    NUM_GPUS = 0
+
+    DEVICE = torch.device("cpu")
+
+    GPU_IDS = []
+
+
+# CPU thread configuration.
+torch.set_num_threads(
+    min(4, os.cpu_count() or 1)
+)
+
+# Optimize convolution operations.
+if torch.cuda.is_available():
+
+    torch.backends.cudnn.benchmark = True
+
+    # Keep full precision for codebook assignment fidelity.
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+
+
+print("=" * 60)
+print("CUDA CONFIGURATION")
+print("=" * 60)
+
+print("Available GPUs:", NUM_GPUS)
+print("Selected GPUs:", GPU_IDS)
+print("Main device:", DEVICE)
+
+for gpu_id in GPU_IDS:
+
+    print(
+        f"GPU {gpu_id}:",
+        torch.cuda.get_device_name(gpu_id)
+    )
+
+print("=" * 60)
+
+
+# =========================================================
+# 3. CHECK MODEL AND DIRECTORIES
+# =========================================================
+
+if not os.path.isdir(AUDIO_DIR):
+
+    raise FileNotFoundError(
+        f"Audio directory does not exist: {AUDIO_DIR}"
+    )
+
+
+os.makedirs(TOKEN_DIR, exist_ok=True)
+
+
+if "vqvae" not in globals():
+
+    raise NameError(
+        "vqvae is not defined. Load your trained "
+        "VQ-VAE model before executing this code."
+    )
+
+
+# Move trained model to GPU 0.
+vqvae = vqvae.to(DEVICE)
+
+vqvae.eval()
+
+
+# =========================================================
+# 4. CREATE VQ-VAE INFERENCE MODULE
+# =========================================================
+
+class AudioVQTokenEncoder(nn.Module):
+
+    def __init__(self, encoder, quantizer):
+
+        super().__init__()
+
+        self.encoder = encoder
+        self.quantizer = quantizer
+
+
+    def forward(self, audio):
+
+        # Audio shape: [B, 1, samples]
+
+        z = self.encoder(audio)
+
+        quantizer_output = self.quantizer(z)
+
+        if not isinstance(
+            quantizer_output,
+            (tuple, list)
+        ):
+
+            raise ValueError(
+                "Quantizer must return a tuple/list."
+            )
+
+        if len(quantizer_output) < 3:
+
+            raise ValueError(
+                "Expected quantizer output: "
+                "(quantized, loss, indices)."
+            )
+
+        indices = quantizer_output[2]
+
+        if indices is None:
+
+            raise ValueError(
+                "Quantizer returned None indices."
+            )
+
+        # Return ONLY indices.
+        # This avoids DataParallel gathering unnecessary
+        # quantized tensors and loss values.
+
+        return indices
+
+
+# Create inference module using your trained components.
+token_encoder = AudioVQTokenEncoder(
+    vqvae.encoder,
+    vqvae.quantizer
+).to(DEVICE)
+
+token_encoder.eval()
+
+
+# =========================================================
+# 5. ENABLE MULTI-GPU DATA PARALLELISM
+# =========================================================
+
+if len(GPU_IDS) >= 2:
+
+    token_encoder = nn.DataParallel(
+        token_encoder,
+        device_ids=GPU_IDS,
+        output_device=0
+    )
+
+    print("\nMulti-GPU DataParallel enabled.")
+
+elif len(GPU_IDS) == 1:
+
+    print("\nSingle-GPU CUDA execution enabled.")
+
+else:
+
+    print("\nCUDA unavailable. Using CPU.")
+
+
+print("Token encoder ready.")
+print("Output directory:", TOKEN_DIR)
+
+
+# =========================================================
+# 6. AUDIO LOADING AND VALIDATION
+# =========================================================
+
+def load_valid_audio(audio_path):
+
+    if not os.path.isfile(audio_path):
+
+        return None, "File does not exist"
+
+
+    if not audio_path.lower().endswith(
+        VALID_EXTENSIONS
+    ):
+
+        return None, "Unsupported extension"
+
+
+    if os.path.getsize(audio_path) == 0:
+
+        return None, "Empty file"
+
+
+    try:
+
+        waveform, sample_rate = torchaudio.load(
+            audio_path
+        )
+
+    except Exception as e:
+
+        return None, f"Audio decoding failed: {str(e)}"
+
+
+    if waveform is None:
+
+        return None, "Undefined waveform"
+
+
+    if not isinstance(waveform, torch.Tensor):
+
+        return None, "Invalid waveform type"
+
+
+    if waveform.numel() == 0:
+
+        return None, "Empty waveform"
+
+
+    if waveform.ndim != 2:
+
+        return None, "Invalid waveform dimensions"
+
+
+    if sample_rate is None or sample_rate <= 0:
+
+        return None, "Invalid sample rate"
+
+
+    waveform = waveform.float()
+
+
+    if not torch.isfinite(waveform).all():
+
+        return None, "NaN or Inf detected"
+
+
+    duration = waveform.shape[-1] / sample_rate
+
+
+    if duration < MIN_AUDIO_DURATION:
+
+        return None, "Audio duration too short"
+
+
+    # Convert stereo/multichannel to mono.
+    waveform = waveform.mean(dim=0)
+
+
+    if waveform.numel() == 0:
+
+        return None, "Empty mono waveform"
+
+
+    # Resample audio.
+    if sample_rate != SAMPLE_RATE:
+
+        try:
+
+            waveform = torchaudio.functional.resample(
+                waveform,
+                orig_freq=sample_rate,
+                new_freq=SAMPLE_RATE
+            )
+
+        except Exception as e:
+
+            return None, f"Resampling failed: {str(e)}"
+
+
+    if waveform.numel() == 0:
+
+        return None, "Empty waveform after resampling"
+
+
+    if not torch.isfinite(waveform).all():
+
+        return None, "Invalid values after resampling"
+
+
+    # Reject silent audio.
+    max_amplitude = waveform.abs().max().item()
+
+
+    if max_amplitude < SILENCE_THRESHOLD:
+
+        return None, "Silent audio"
+
+
+    # Normalize waveform.
+    waveform = waveform / max_amplitude
+
+
+    return waveform.contiguous(), None
+
+
+# =========================================================
+# 7. BATCHED VQ-VAE ENCODING
+# =========================================================
+
+@torch.inference_mode()
+def encode_chunk_batch(chunks):
+
+    """
+    chunks:
+        List of CPU tensors.
+
+    Each chunk must have the same number of samples.
+
+    Returns:
+        List of NumPy arrays containing token indices.
+    """
+
+    if len(chunks) == 0:
+
+        return []
+
+
+    # Shape: [B, samples]
+    batch = torch.stack(chunks, dim=0)
+
+
+    # Shape: [B, 1, samples]
+    batch = batch.unsqueeze(1)
+
+
+    # Transfer entire batch to GPU 0.
+    batch = batch.to(
+        device=DEVICE,
+        dtype=torch.float32,
+        non_blocking=True
+    )
+
+
+    # DataParallel distributes the batch between
+    # GPU 0 and GPU 1.
+    indices = token_encoder(batch)
+
+
+    if not isinstance(indices, torch.Tensor):
+
+        raise ValueError(
+            "Token encoder must return a tensor."
+        )
+
+
+    if indices.shape[0] != len(chunks):
+
+        raise ValueError(
+            "Quantizer indices do not preserve the "
+            "input batch dimension. Check quantizer output."
+        )
+
+
+    # Transfer all indices together to CPU.
+    indices = indices.detach().reshape(
+        len(chunks), -1
+    ).cpu().numpy()
+
+
+    results = []
+
+
+    for i in range(len(chunks)):
+
+        tokens = indices[i].astype(
+            np.int32,
+            copy=False
+        )
+
+
+        if tokens.size == 0:
+
+            results.append(None)
+
+            continue
+
+
+        if (
+            np.any(tokens < 0)
+            or np.any(tokens >= NUM_EMBEDDINGS)
+        ):
+
+            raise ValueError(
+                "Invalid codebook indices detected."
+            )
+
+
+        results.append(tokens)
+
+
+    return results
+
+
+# =========================================================
+# 8. AUDIO FILE -> TOKEN CONVERSION
+# =========================================================
+
+def encode_audio_file(waveform):
+
+    chunk_size = SAMPLE_RATE * CHUNK_DURATION
+
+    total_samples = waveform.shape[0]
+
+    all_tokens = []
+
+
+    # Number of complete 10-second chunks.
+    full_chunks = total_samples // chunk_size
+
+    # Remaining samples.
+    remainder = total_samples % chunk_size
+
+
+    # -----------------------------------------------------
+    # PROCESS COMPLETE CHUNKS IN BATCHES
+    # -----------------------------------------------------
+
+    for batch_start in range(
+        0,
+        full_chunks,
+        ENCODE_BATCH_SIZE
+    ):
+
+        batch_end = min(
+            batch_start + ENCODE_BATCH_SIZE,
+            full_chunks
+        )
+
+
+        chunks = []
+
+
+        for chunk_index in range(
+            batch_start,
+            batch_end
+        ):
+
+            start = chunk_index * chunk_size
+
+            end = start + chunk_size
+
+            chunk = waveform[start:end]
+
+
+            if chunk.numel() == 0:
+
+                continue
+
+
+            chunks.append(chunk)
+
+
+        if not chunks:
+
+            continue
+
+
+        # Encode multiple chunks simultaneously.
+        batch_tokens = encode_chunk_batch(chunks)
+
+
+        for tokens in batch_tokens:
+
+            if tokens is not None:
+
+                all_tokens.append(tokens)
+
+
+    # -----------------------------------------------------
+    # PROCESS FINAL PARTIAL CHUNK
+    # -----------------------------------------------------
+
+    if remainder > 0:
+
+        start = full_chunks * chunk_size
+
+        final_chunk = waveform[start:]
+
+
+        if final_chunk.numel() > 0:
+
+            # Preserve original padding behavior.
+            padding_needed = (
+                PAD_MULTIPLE
+                - (final_chunk.shape[0] % PAD_MULTIPLE)
+            ) % PAD_MULTIPLE
+
+
+            if padding_needed > 0:
+
+                final_chunk = F.pad(
+                    final_chunk,
+                    (0, padding_needed)
+                )
+
+
+            final_tokens = encode_chunk_batch(
+                [final_chunk]
+            )
+
+
+            if (
+                final_tokens
+                and final_tokens[0] is not None
+            ):
+
+                all_tokens.append(final_tokens[0])
+
+
+    if len(all_tokens) == 0:
+
+        return None
+
+
+    result = np.concatenate(
+        all_tokens,
+        axis=0
+    )
+
+
+    if result.size == 0:
+
+        return None
+
+
+    return result
+
+
+# =========================================================
+# 9. FIND AUDIO FILES
+# =========================================================
+
+audio_files = []
+
+
+for root, dirs, files in os.walk(AUDIO_DIR):
+
+    dirs.sort()
+
+    for file in sorted(files):
+
+        if file.lower().endswith(VALID_EXTENSIONS):
+
+            audio_files.append(
+                os.path.join(root, file)
+            )
+
+
+audio_files.sort()
+
+
+if MAX_FILES is not None:
+
+    audio_files = audio_files[:MAX_FILES]
+
+
+print("\nTotal audio files selected:", len(audio_files))
+
+
+# =========================================================
+# 10. GENERATE STABLE TOKEN FILENAMES
+# =========================================================
+
+def get_token_path(audio_path):
+
+    relative_path = os.path.relpath(
+        audio_path,
+        AUDIO_DIR
+    )
+
+
+    file_hash = hashlib.md5(
+        relative_path.encode("utf-8")
+    ).hexdigest()[:12]
+
+
+    filename = Path(audio_path).stem
+
+    token_filename = f"{filename}_{file_hash}.npy"
+
+
+    return os.path.join(
+        TOKEN_DIR,
+        token_filename
+    )
+
+
+# =========================================================
+# 11. TOKENIZATION STATISTICS
+# =========================================================
+
+newly_tokenized_files = 0
+
+already_existing_files = 0
+
+skipped_files = 0
+
+failed_files = 0
+
+total_new_tokens = 0
+
+skip_reasons = defaultdict(int)
+
+
+# =========================================================
+# 12. TOKENIZE AUDIO FILES
+# =========================================================
+
+progress_bar = tqdm(
+    audio_files,
+    desc="Extracting VQ tokens",
+    dynamic_ncols=True
+)
+
+
+for audio_path in progress_bar:
+
+    token_path = get_token_path(audio_path)
+
+
+    # -----------------------------------------------------
+    # CHECK EXISTING TOKEN FILE
+    # -----------------------------------------------------
+
+    if os.path.isfile(token_path):
+
+        try:
+
+            existing_tokens = np.load(
+                token_path,
+                allow_pickle=False
+            )
+
+
+            if (
+                existing_tokens.size > 0
+                and np.issubdtype(
+                    existing_tokens.dtype,
+                    np.integer
+                )
+                and np.all(existing_tokens >= 0)
+                and np.all(
+                    existing_tokens < NUM_EMBEDDINGS
+                )
+            ):
+
+                already_existing_files += 1
+
+                continue
+
+
+            else:
+
+                print(
+                    f"\nInvalid existing tokens. "
+                    f"Regenerating: {token_path}"
+                )
+
+
+        except Exception as e:
+
+            print(
+                f"\nCannot read existing tokens. "
+                f"Regenerating: {token_path}. "
+                f"Error: {e}"
+            )
+
+
+    # -----------------------------------------------------
+    # LOAD AND VALIDATE AUDIO
+    # -----------------------------------------------------
+
+    try:
+
+        waveform, reason = load_valid_audio(
+            audio_path
+        )
+
+
+        if waveform is None:
+
+            skipped_files += 1
+
+            skip_reasons[reason] += 1
+
+            continue
+
+
+        # -------------------------------------------------
+        # ENCODE AUDIO USING BOTH GPUS
+        # -------------------------------------------------
+
+        tokens = encode_audio_file(waveform)
+
+
+        if tokens is None or len(tokens) == 0:
+
+            skipped_files += 1
+
+            skip_reasons["Empty VQ tokens"] += 1
+
+            continue
+
+
+        # -------------------------------------------------
+        # SAVE TOKEN FILE
+        # -------------------------------------------------
+
+        np.save(
+            token_path,
+            tokens,
+            allow_pickle=False
+        )
+
+
+        newly_tokenized_files += 1
+
+        total_new_tokens += len(tokens)
+
+
+    except Exception as e:
+
+        failed_files += 1
+
+        print(
+            f"\nError processing:\n"
+            f"{audio_path}\n"
+            f"Reason: {str(e)}"
+        )
+
+
+    # Update progress description.
+    progress_bar.set_postfix({
+
+        "New": newly_tokenized_files,
+
+        "Existing": already_existing_files,
+
+        "Skipped": skipped_files,
+
+        "Failed": failed_files
+
+    })
+
+
+# =========================================================
+# 13. FINAL STATISTICS
+# =========================================================
+
+print("\n" + "=" * 60)
+
+print("             TOKENIZATION SUMMARY")
+
+print("=" * 60)
+
+
+print(
+    "Source files selected:       ",
+    len(audio_files)
+)
+
+print(
+    "Newly tokenized files:       ",
+    newly_tokenized_files
+)
+
+print(
+    "Already existing files:     ",
+    already_existing_files
+)
+
+print(
+    "Skipped files:               ",
+    skipped_files
+)
+
+print(
+    "Failed files:                ",
+    failed_files
+)
+
+print(
+    "New tokens generated:        ",
+    total_new_tokens
+)
+
+
+print("-" * 60)
+
+
+total_token_files = len(
+    list(Path(TOKEN_DIR).glob("*.npy"))
+)
+
+
+print(
+    "Total token files in output directory:",
+    total_token_files
+)
+
+
+print("-" * 60)
+
+
+if skip_reasons:
+
+    print("Skip reasons:")
+
+    for reason, count in skip_reasons.items():
+
+        print(f"  {reason}: {count}")
+
+else:
+
+    print("No files skipped due to validation.")
+
+
+print("=" * 60)
+
+
+# =========================================================
+# 14. GPU MEMORY SUMMARY
+# =========================================================
+
+if torch.cuda.is_available():
+
+    print("\nGPU MEMORY USAGE")
+
+    for gpu_id in GPU_IDS:
+
+        allocated = (
+            torch.cuda.memory_allocated(gpu_id)
+            / (1024 ** 3)
+        )
+
+        reserved = (
+            torch.cuda.memory_reserved(gpu_id)
+            / (1024 ** 3)
+        )
+
+
+        print(
+            f"GPU {gpu_id}: "
+            f"Allocated={allocated:.2f} GB, "
+            f"Reserved={reserved:.2f} GB"
+        )
+
+
+print("\nAudio tokenization completed.")
