@@ -1,0 +1,115 @@
+
+import os
+load_dir = "/kaggle/input/datasets/ravckumar/audio-model2"
+
+ENCODER_PATH = os.path.join(load_dir, "encoder.pth")
+DECODER_PATH = os.path.join(load_dir, "decoder.pth")
+QUANTIZER_PATH = os.path.join(load_dir, "quantizer.pth")
+MODEL_PATH = os.path.join(load_dir, "vqvae_complete.pth")
+
+#---------another way--------------
+# import torch
+
+# device = torch.device(
+#     "cuda" if torch.cuda.is_available() else "cpu"
+# )
+
+# vqvae = VQVAE(...).to(device)
+
+# checkpoint = torch.load(
+#     "audio_model2/vqvae_complete.pth",
+#     map_location=device,
+#     weights_only=True
+# )
+
+# vqvae.load_state_dict(checkpoint, strict=True)
+
+# vqvae.eval()
+
+# print("VQ-VAE loaded successfully!")
+
+if os.path.exists(ENCODER_PATH):
+
+    print("Loading encoder weights...")
+
+    model.encoder.load_state_dict(
+        torch.load(
+            ENCODER_PATH,
+            map_location=device,
+            weights_only=True
+        )
+    )
+
+if os.path.exists(DECODER_PATH):
+
+    print("Loading decoder weights...")
+
+    model.decoder.load_state_dict(
+        torch.load(
+            DECODER_PATH,
+            map_location=device,
+            weights_only=True
+        )
+    )
+
+if os.path.exists(QUANTIZER_PATH):
+
+    print("Loading quantizer weights...")
+
+    model.quantizer.load_state_dict(
+        torch.load(
+            QUANTIZER_PATH,
+            map_location=device,
+            weights_only=True
+        )
+    )
+
+print("Individual component loading completed.")
+
+
+
+import torchaudio
+import torch
+import numpy as np
+
+# pick a file from your dataset
+AUDIO_PATH = "/kaggle/input/gtzan-dataset-music-genre-classification/Data/genres_original/blues/blues.00001.wav"
+
+model.eval()
+
+# ----------------------------------------------------
+# 1. Load audio from dataset
+# ----------------------------------------------------
+waveform, sr = torchaudio.load(AUDIO_PATH)     # shape: (C, T)
+# Make waveform ready for GPU and correct dtype
+waveform = waveform.mean(dim=0, keepdim=True)  # mono
+waveform = waveform.unsqueeze(0)               # (1,1,T)
+waveform = waveform.float().to(device)         # <- ensure float + same device
+
+
+print("Loaded waveform:", waveform.shape)
+
+# ----------------------------------------------------
+# 2. Convert audio → tokens
+# ----------------------------------------------------
+tokens = tokenize_audio(model, waveform)    # numpy array (1, T_down)
+# When using indices for reconstruction
+# tokens = tokens.long().to(device)
+
+print("Token shape:", tokens.shape)
+
+# ----------------------------------------------------
+# 3. Reconstruct audio using ONLY indices
+# ----------------------------------------------------
+reconstructed = reconstruct_from_indices(model, tokens)
+reconstructed = reconstructed.cpu().detach()
+
+print("Reconstructed shape:", reconstructed.shape)
+
+# ----------------------------------------------------
+# 4. Save both audios
+# ----------------------------------------------------
+# torchaudio.save("original.wav", waveform[0].cpu(), sample_rate=sr)
+torchaudio.save("reconstructed3.wav", reconstructed[0], sample_rate=sr)
+
+print("Saved original.wav and reconstructed.wav!")
