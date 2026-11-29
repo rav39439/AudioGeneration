@@ -1,0 +1,216 @@
+import os
+import torch
+import torch.nn.functional as F
+from tqdm.auto import tqdm
+
+# -----vqvae_saving------------------------------
+num_epochs = 1
+load_dir = "/kaggle/input/datasets/ravckumar/audio-model2"
+
+ENCODER_PATH = os.path.join(load_dir, "encoder.pth")
+DECODER_PATH = os.path.join(load_dir, "decoder.pth")
+QUANTIZER_PATH = os.path.join(load_dir, "quantizer.pth")
+MODEL_PATH = os.path.join(load_dir, "vqvae_complete.pth")
+if os.path.exists(MODEL_PATH):
+
+    print("Loading previous VQ-VAE checkpoint...")
+
+    checkpoint = torch.load(
+        MODEL_PATH,
+        map_location=device,
+        weights_only=True
+    )
+
+    # Load complete model
+    model.load_state_dict(
+        checkpoint["model_state_dict"]
+    )
+
+    # Load optimizer state
+    if "optimizer_state_dict" in checkpoint:
+
+        optimizer.load_state_dict(
+            checkpoint["optimizer_state_dict"]
+        )
+
+    # Resume from next epoch
+    start_epoch = checkpoint["epoch"]
+
+    print(f"Resuming from epoch: {start_epoch + 1}")
+
+else:
+
+    print("Complete VQ-VAE checkpoint not found.")
+
+    # -------------------------------------------------
+    # LOAD INDIVIDUAL COMPONENTS IF AVAILABLE
+    # -------------------------------------------------
+
+    if os.path.exists(ENCODER_PATH):
+
+        print("Loading encoder weights...")
+
+        model.encoder.load_state_dict(
+            torch.load(
+                ENCODER_PATH,
+                map_location=device,
+                weights_only=True
+            )
+        )
+
+    if os.path.exists(DECODER_PATH):
+
+        print("Loading decoder weights...")
+
+        model.decoder.load_state_dict(
+            torch.load(
+                DECODER_PATH,
+                map_location=device,
+                weights_only=True
+            )
+        )
+
+    if os.path.exists(QUANTIZER_PATH):
+
+        print("Loading quantizer weights...")
+
+        model.quantizer.load_state_dict(
+            torch.load(
+                QUANTIZER_PATH,
+                map_location=device,
+                weights_only=True
+            )
+        )
+
+    print("Individual component loading completed.")
+
+
+
+for epoch in range(num_epochs):
+
+    total_loss = 0.0
+    total_l1 = 0.0
+    total_stft = 0.0
+    total_vq = 0.0
+
+    model.train()
+
+    for batch_idx, batch_waveform in enumerate(loader):
+
+        x = batch_waveform.to(device)
+
+        optimizer.zero_grad()
+
+        # --------------------
+        # Forward pass
+        # --------------------
+
+        x_rec, vq_loss, indices = model(x)
+
+        # Waveform L1 loss
+        l1_loss = F.l1_loss(x_rec, x)
+
+        # Multi-resolution STFT loss
+        stft_loss = multiscale_stft_loss(x, x_rec)
+
+        # Combined loss
+        loss = l1_loss + 0.1 * stft_loss + vq_loss
+
+        # --------------------
+        # Backpropagation
+        # --------------------
+
+        loss.backward()
+
+        optimizer.step()
+
+        # --------------------
+        # Track statistics
+        # --------------------
+
+        total_loss += loss.item()
+        total_l1 += l1_loss.item()
+        total_stft += stft_loss.item()
+        total_vq += vq_loss.item()
+
+        if batch_idx % 10 == 0:
+
+            print(
+                f"Epoch [{epoch+1}/{num_epochs}] "
+                f"Batch [{batch_idx}/{len(loader)}] | "
+                f"Loss: {loss.item():.4f} | "
+                f"L1: {l1_loss.item():.4f} | "
+                f"STFT: {stft_loss.item():.4f} | "
+                f"VQ: {vq_loss.item():.4f}"
+            )
+
+    # =====================================================
+    # EPOCH SUMMARY
+    # =====================================================
+
+    avg_loss = total_loss / len(loader)
+    avg_l1 = total_l1 / len(loader)
+    avg_stft = total_stft / len(loader)
+    avg_vq = total_vq / len(loader)
+
+    print(
+        f"\nEPOCH {epoch+1} SUMMARY:\n"
+        f"  Avg Loss : {avg_loss:.4f}\n"
+        f"  Avg L1   : {avg_l1:.4f}\n"
+        f"  Avg STFT : {avg_stft:.4f}\n"
+        f"  Avg VQ   : {avg_vq:.4f}\n"
+    )
+
+    # =====================================================
+    # SAVE COMPLETE MODEL
+    # =====================================================
+
+    checkpoint = {
+
+        "epoch": epoch + 1,
+
+        "model_state_dict": model.state_dict(),
+
+        "optimizer_state_dict": optimizer.state_dict(),
+
+        "z_dim": model.quantizer.embedding_dim,
+
+        "num_embeddings": model.quantizer.num_embeddings,
+
+        "avg_loss": avg_loss,
+
+        "avg_l1": avg_l1,
+
+        "avg_stft": avg_stft,
+
+        "avg_vq": avg_vq
+
+    }
+
+    torch.save(
+        checkpoint,
+        MODEL_PATH
+    )
+
+    # =====================================================
+    # SAVE INDIVIDUAL COMPONENTS
+    # =====================================================
+
+    torch.save(
+        model.encoder.state_dict(),
+        ENCODER_PATH
+    )
+
+    torch.save(
+        model.decoder.state_dict(),
+        DECODER_PATH
+    )
+
+    torch.save(
+        model.quantizer.state_dict(),
+        QUANTIZER_PATH
+    )
+
+    print("Model checkpoints saved successfully.")
+
+print("VQ-VAE training completed.")
