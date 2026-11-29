@@ -214,3 +214,46 @@ for epoch in range(num_epochs):
     print("Model checkpoints saved successfully.")
 
 print("VQ-VAE training completed.")
+
+
+
+import os
+import torch
+
+num_epochs = 1
+
+load_dir = "/kaggle/input/datasets/ravckumar/audio-model2"
+os.makedirs(load_dir, exist_ok=True)
+
+ENCODER_PATH = os.path.join(load_dir, "encoder.pth")
+DECODER_PATH = os.path.join(load_dir, "decoder.pth")
+QUANTIZER_PATH = os.path.join(load_dir, "quantizer.pth")
+MODEL_PATH = os.path.join(load_dir, "vqvae_complete.pth")
+
+
+# Save encoder
+torch.save(
+    model.encoder.state_dict(),
+    ENCODER_PATH
+)
+
+# Save decoder
+torch.save(
+    model.decoder.state_dict(),
+    DECODER_PATH
+)
+
+# Save quantizer
+torch.save(
+    model.quantizer.state_dict(),
+    QUANTIZER_PATH
+)
+
+# Save complete VQ-VAE model
+torch.save(
+    model.state_dict(),
+    MODEL_PATH
+)
+
+print("Model checkpoints saved successfully.")
+print("VQ-VAE training completed.")
