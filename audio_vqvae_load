@@ -1,0 +1,62 @@
+
+# import os
+# import torch
+# import numpy as np
+# import torchaudio
+# import torch.nn.functional as F
+
+# from pathlib import Path
+# from torch.utils.data import Dataset, DataLoader
+
+
+# # =========================================================
+# # CONFIGURATION
+# # =========================================================
+
+# DEVICE = torch.device(
+#     "cuda" if torch.cuda.is_available() else "cpu"
+# )
+# VQVAE_CHECKPOINT = (
+#     "/kaggle/working/audio-model/"
+#     "vqvae_complete.pth"
+# )
+
+AUDIO_DIR = (
+    "/kaggle/input/gtzan-dataset-music-genre-classification/"
+    "Data/genres_original"
+)
+
+TOKEN_DIR = "/kaggle/working/audio_tokens"
+
+
+import torch
+
+
+device = torch.device(
+    "cuda" if torch.cuda.is_available() else "cpu"
+)
+
+# Initialize using checkpoint architecture
+vqvae = VQVAE(
+    z_dim=512,
+    num_embeddings=1024
+).to(device)
+
+# Load checkpoint
+checkpoint = torch.load(
+    "/kaggle/input/datasets/ravckumar/audio-model2/vqvae_complete.pth",
+    map_location=device,
+    weights_only=True
+)
+
+# Strict loading
+vqvae.load_state_dict(checkpoint, strict=True)
+
+# Evaluation mode
+vqvae.eval()
+
+print("VQVAE loaded successfully!")
+
+print("Latent dimension:", 512)
+print("Codebook size:", 1024)
+
