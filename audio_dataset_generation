@@ -1,0 +1,114 @@
+
+# =========================================================
+# TRANSFORMER DATASET
+# =========================================================
+# =========================================================
+# IMPORTS
+# =========================================================
+
+import os
+from pathlib import Path
+
+import numpy as np
+
+import torch
+from torch.utils.data import Dataset, DataLoader
+SEQ_LEN = 512
+
+TOKEN_FILES = sorted(
+    Path(TOKEN_DIR).glob("*.npy")
+)
+
+
+class AudioTokenDataset(Dataset):
+
+    def __init__(
+        self,
+        token_files,
+        seq_len=512,
+        stride=256
+    ):
+
+        self.seq_len = seq_len
+
+        self.audio_tokens = []
+
+        self.windows = []
+
+        for file_index, file_path in enumerate(token_files):
+
+            tokens = np.load(file_path)
+
+            if len(tokens) <= seq_len:
+                continue
+
+            tokens = tokens.astype(np.int64)
+
+            self.audio_tokens.append(tokens)
+
+            current_index = len(self.audio_tokens) - 1
+
+            for start in range(
+                0,
+                len(tokens) - seq_len,
+                stride
+            ):
+
+                self.windows.append(
+                    (current_index, start)
+                )
+
+        print(
+            "Total audio tracks:",
+            len(self.audio_tokens)
+        )
+
+        print(
+            "Total training windows:",
+            len(self.windows)
+        )
+
+    def __len__(self):
+
+        return len(self.windows)
+
+    def __getitem__(self, index):
+
+        file_index, start = self.windows[index]
+
+        tokens = self.audio_tokens[file_index]
+
+        chunk = tokens[
+            start:start + self.seq_len + 1
+        ]
+
+        input_tokens = chunk[:-1]
+
+        target_tokens = chunk[1:]
+
+        return (
+            torch.tensor(input_tokens, dtype=torch.long),
+            torch.tensor(target_tokens, dtype=torch.long)
+        )
+
+
+# =========================================================
+# CREATE DATALOADER
+# =========================================================
+
+train_dataset = AudioTokenDataset(
+    TOKEN_FILES,
+    seq_len=SEQ_LEN,
+    stride=256
+)
+
+train_loader = DataLoader(
+    train_dataset,
+    batch_size=8,
+    shuffle=True,
+    num_workers=2,
+    pin_memory=(DEVICE.type == "cuda"),
+    drop_last=True
+)
+
+print("Training batches:", len(train_loader))
