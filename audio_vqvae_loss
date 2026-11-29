@@ -1,0 +1,44 @@
+
+import torch
+import torch.nn.functional as F
+
+def multiscale_stft_loss(x, x_rec):
+    """
+    x, x_rec: (B, 1, T)
+    Returns scalar STFT loss
+    """
+    losses = []
+    scales = [
+        (2048, 512, 2048),
+        (1024, 256, 1024),
+        (512, 128, 512),
+    ]
+
+    x = x[:, 0]       # (B, T)
+    x_rec = x_rec[:, 0]
+
+    for n_fft, hop, win in scales:
+        window = torch.hann_window(win).to(x.device).detach()
+
+        X = torch.stft(
+            x,
+            n_fft=n_fft,
+            hop_length=hop,
+            win_length=win,
+            window=window,
+            return_complex=True
+        )
+
+        Xr = torch.stft(
+            x_rec,
+            n_fft=n_fft,
+            hop_length=hop,
+            win_length=win,
+            window=window,
+            return_complex=True
+        )
+
+        losses.append((X - Xr).abs().mean())
+
+    return sum(losses)
+
