@@ -1,0 +1,30 @@
+
+# =========================================================
+# GENERATED TOKENS -> AUDIO
+# =========================================================
+
+transformer.eval()
+
+vqvae.eval()
+
+# Remove the initial prompt if you want only newly generated tokens
+new_tokens = generated_tokens[:, 20:]
+
+with torch.no_grad():
+
+    generated_audio = reconstruct_from_indices(
+        vqvae,
+        new_tokens
+    )
+
+generated_audio = generated_audio.squeeze(0).cpu()
+
+OUTPUT_PATH = "/kaggle/working/generated_music.wav"
+
+torchaudio.save(
+    OUTPUT_PATH,
+    generated_audio,
+    SAMPLE_RATE
+)
+
+print("Generated audio saved:", OUTPUT_PATH)
